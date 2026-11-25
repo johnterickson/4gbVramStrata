@@ -7764,8 +7764,7 @@ def fourgbvram_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, 
     if unused:
         warn(f"not used with {title} (its engine has no such setting): " + ", ".join(unused))
     if a.kv == "fp8" and family in FOURGBVRAM_KV["fp8"] and not fourgbvram_kv_card("fp8", gpu, hip):
-        warn(f"--kv fp8 needs an NVIDIA card from Ampere on ({gpu_name(gpu)} is not one): the attention caches stay "
-             "fp16 (--kv q8_0 saves about the same without FP8 hardware)")
+        fail("Inkling 2 Mini --kv fp8 needs an NVIDIA card from Ampere on", "use --kv q8_0 or --kv fp16")
 
     sizes = family_models(family)
     names = list(sizes)
@@ -7879,7 +7878,13 @@ def fourgbvram_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, 
     # the attention caches' format (issue 183): --kv when this model has that one, else what its run config had;
     # --kv fp16 goes back to the default
     kv = a.kv or fourgbvram_saved_kv([cfg_path, adopted if adopted is not None and adopted.name == cfg_path.name else None])
-    if family not in FOURGBVRAM_KV.get(kv, ()) or not fourgbvram_kv_card(kv, gpu, hip):
+    if kv != "fp16" and family not in FOURGBVRAM_KV.get(kv, ()):
+        kv = None
+    ink_fp8_unavailable = family == "inkling" and not fourgbvram_kv_card("fp8", gpu, hip)
+    if ink_fp8_unavailable and kv == "fp8":
+        warn("the saved --kv fp8 cannot run on this card; using --kv q8_0 instead")
+        kv = "q8_0"
+    if not fourgbvram_kv_card(kv, gpu, hip):
         kv = None
     conv = fourgbvram_saved_conv([cfg_path, adopted if adopted is not None and adopted.name == cfg_path.name else None])
     if conv is None:
@@ -8068,9 +8073,10 @@ def fourgbvram_setup(a, family, gpu, hip, cuda_tk, multi, ram, data, elsewhere, 
     # A 4 GB card is where the attention caches' VRAM is the expert cache's: this family's 8-bit K and V were measured
     # there, and a larger card keeps the unchanged path until someone measures it there too.  --kv (or the config's)
     # wins over the family's default.
-    if fam.get("kv") and vram <= 6 and not kv and fourgbvram_kv_card(fam["kv"], gpu, hip):
-        kv = fam["kv"]
-    if kv:
+    default_kv = "q8_0" if ink_fp8_unavailable else fam.get("kv")
+    if default_kv and vram <= 6 and not kv and fourgbvram_kv_card(default_kv, gpu, hip):
+        kv = default_kv
+    if kv and kv != "fp16":
         args += ["--kv", kv]
         ok(f"attention caches stored as {kv} (--kv in the config, docs/Q8_KV.md; --kv fp16 at setup takes it out)")
     kv_policy = a.kv_policy or fourgbvram_saved_kv_policy(
@@ -9031,8 +9037,9 @@ def main() -> int:
                     help="KV cache precision above 8K context: int8 (default), q4_0 (half the memory, a little less "
                          "precise) or k8v4 (hybrid: INT8 K + 4-bit V, 816 B/cell). For a model of strata-fourgbvram "
                          "(docs/Q8_KV.md): q8_0 (half the KV cache's VRAM: Qwen3.6, Ornith, Tiel Coder, MiniCPM-V, "
-                         "Kolibri, Flint, Hy-MT3, LFM2.5), int8 or int8k (Gemma 4), k8v5 (opt-in WHT-256 Q8 K + Q5_1 V on "
-                         "CUDA: Gemma 4, Qwen3.5), fp16 (the default)")
+                         "Kolibri, Flint, Hy-MT3, LFM2.5, Inkling 2), int8 or int8k (Gemma 4), fp8 (Inkling 2 on "
+                         "Ampere or newer), k8v5 (opt-in WHT-256 Q8 K + Q5_1 V on CUDA: Gemma 4, Qwen3.5), "
+                         "fp16 (the default)")
     ap.add_argument("--vision", choices=["yes", "no", "none", "gpu", "cpu"],
                     help="let the model read images (yes = the encoder on the GPU)")
     ap.add_argument("--vision-tokens", type=int, metavar="N",
