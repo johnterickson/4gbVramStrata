@@ -1,0 +1,5 @@
+name: strata-inkling
+
+include:
+  - path: compose.inkling.yaml
+    env_file: .env.inkling

@@ -149,6 +149,9 @@ The same idea, in a container (NVIDIA cards).
 [compose.inkling.yaml](../compose.inkling.yaml) builds `strata-fourgbvram` for Turing (`sm_75`), without the image
 encoder, and exposes the API only on `127.0.0.1:8080`. It selects one GPU by UUID, keeps the data on the host,
 and restarts the container unless it was explicitly stopped.
+[compose.yaml](../compose.yaml) makes this the default Docker Compose deployment, reusing the same project and
+container and loading the local `.env.inkling`. It requires Docker Compose 2.20 or newer for `include`; the
+explicit `--env-file .env.inkling -f compose.inkling.yaml` commands below also work without `include`.
 
 1. Create a local `.env.inkling` next to the Compose file (git-ignored):
 
@@ -193,6 +196,17 @@ and restarts the container unless it was explicitly stopped.
    docker compose --env-file .env.inkling -f compose.inkling.yaml logs -f
    ```
 
+   After setup, the default commands from the repository root are:
+
+   ```text
+   docker compose up -d
+   docker compose logs -f
+   docker compose stop
+   ```
+
+   Inkling's `unless-stopped` policy restarts it with Docker unless it was explicitly stopped. Qwen4 is
+   manual-start only and is not included in the default deployment. Do not start either while the other is running.
+
    The OpenAI-compatible URL stays `http://127.0.0.1:8080/v1`, with model
    `inkling-2-mini-ud-q4_k_xl`. Check `/health` and a real chat request before considering the migration complete.
    The Linux config and logs persist in the data directory; settings saved by the API survive container recreation.
@@ -206,6 +220,7 @@ Qwen4 needs the separate `q4_lite` shape, not the Inkling/Clover engine and not 
 and uses a persistent Linux config at `/data/config/strata-qwen4-ud-q3_k_xl.json`. The 4 GB starting size is
 **UD-Q3_K_XL**, with 32K context, about a 31 GB download, and a 32 GiB Docker/WSL memory allocation.
 This is setup's supported starting point, not a speed or quality claim for another card.
+It is opt-in: the container's restart policy is `no`, so it does not automatically start alongside Inkling.
 
 1. Create git-ignored `.env.qwen4` with the same `STRATA_DATA_DIR`, `STRATA_GPU_UUID`, `CUDA_ARCHITECTURES` and
    optional `STRATA_PORT` as the Inkling example. Set `STRATA_GPU_INDEX` to the selected UUID's **container
@@ -239,9 +254,14 @@ This is setup's supported starting point, not a speed or quality claim for anoth
    ```
 
    Check `/health` and a real chat reply. The OpenAI-compatible URL is `http://127.0.0.1:8080/v1`;
-   the model ID is `qwen4-35b-a3b-ud-q3_k_xl`. To return to Inkling, stop Qwen4 with the same Compose command
-   and `stop`, then start Inkling with its original Compose file and `up -d`. Never run both models on the GTX
-   together. Both configurations and model assets stay on the host.
+   the model ID is `qwen4-35b-a3b-ud-q3_k_xl`. To return to the default Inkling deployment:
+
+   ```text
+   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml stop
+   docker compose up -d
+   ```
+
+   Never run both models on the GTX together. Both configurations and model assets stay on the host.
 
 ## Older CPUs (experimental)
 

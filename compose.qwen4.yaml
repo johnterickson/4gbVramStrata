@@ -10,7 +10,7 @@ services:
         CUDA_ARCHITECTURES: "${CUDA_ARCHITECTURES:-75}"
         BUILD_VISION: "0"
     init: true
-    restart: unless-stopped
+    restart: "no"
     stop_grace_period: 60s
     ports:
       - "127.0.0.1:${STRATA_PORT:-8080}:8080"
