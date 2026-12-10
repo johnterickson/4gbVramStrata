@@ -15,6 +15,8 @@
 #   docker build -t strata --build-arg CUDA_ARCHITECTURES=89 .        # RTX 40 only
 #   docker build -t strata-inkling --build-arg BUILD_ENGINE=strata-fourgbvram \
 #     --build-arg CUDA_ARCHITECTURES=75 --build-arg BUILD_VISION=0 .  # Inkling on Turing
+#   docker build -t strata-qwen4 --build-arg BUILD_ENGINE=qwen4 \
+#     --build-arg CUDA_ARCHITECTURES=75 --build-arg BUILD_VISION=0 .  # Qwen4 q4_lite on Turing
 #
 # Run (host needs an NVIDIA driver >= 580 and nvidia-container-toolkit):
 #   docker run --rm --gpus all \
@@ -77,24 +79,30 @@ import json, os, pathlib, shutil
 import setup
 
 target = os.environ.get("BUILD_ENGINE", "strata")
-if target not in ("strata", "strata-fourgbvram"):
-    raise ValueError("BUILD_ENGINE must be strata or strata-fourgbvram")
+if target not in ("strata", "strata-fourgbvram", "qwen4"):
+    raise ValueError("BUILD_ENGINE must be strata, strata-fourgbvram or qwen4")
+vision = "gpu" if os.environ.get("BUILD_VISION", "1") == "1" else "none"
+if target == "qwen4" and vision != "none":
+    raise ValueError("Qwen4 image input is not supported; set BUILD_VISION=0")
 llama = setup.get_llama_cpp()
 nvcc, _ = setup.find_nvcc()
 arch = os.environ.get("CUDA_ARCHITECTURES", "75;80;86;89;120").strip().strip('"').replace(",", ";")
-vision = "gpu" if os.environ.get("BUILD_VISION", "1") == "1" else "none"
 
-setup.cmake_build(setup.ROOT, setup.ROOT / "build", target,
-    ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_Q6K_EXPERTS=ON", "-DSTRATA_MMQ_KQUANTS=ON", "-DSTRATA_BUILD_TESTS=OFF",
-     f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}",
-     f"-DSTRATA_GGML_DIR={llama}"], None, "build-strata.bat")
+defs = ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_Q6K_EXPERTS=ON", "-DSTRATA_MMQ_KQUANTS=ON", "-DSTRATA_BUILD_TESTS=OFF",
+        f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}", f"-DSTRATA_GGML_DIR={llama}"]
+if target == "qwen4":
+    defs += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_POLY=OFF", "-DSTRATA_NATIVE_EXPERTS=ON",
+             "-DSTRATA_OWN_CPU_QUANT=ON", "-DSTRATA_PORTABLE=OFF"]
+setup.cmake_build(setup.ROOT, setup.ROOT / "build", "strata" if target == "qwen4" else target,
+                  defs, None, "build-strata.bat")
 if vision != "none":
     setup.cmake_build(setup.ROOT / "tools" / "vision", setup.ROOT / "build-vision", "strata-vision",
         [f"-DLLAMA_DIR={llama}", "-DSTRATA_VISION_CUDA=ON", "-DSTRATA_PORTABLE=OFF",
          f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}"], None, "build-vision.bat")
 
 exe = setup.FOURGBVRAM_EXE if target == "strata-fourgbvram" else setup.EXE
-eng = setup.ROOT / (setup.ENGINE_FOURGBVRAM_DIR if target == "strata-fourgbvram" else "engine")
+eng = setup.ROOT / (setup.ENGINE_FOURGBVRAM_DIR if target == "strata-fourgbvram" else
+                   "engine-qwen4" if target == "qwen4" else "engine")
 eng.mkdir(exist_ok=True)
 shutil.copy2(setup.ROOT / "build" / exe, eng / exe)
 if target == "strata" and (setup.ROOT / "build" / setup.KQ_LIB).exists():
@@ -108,6 +116,8 @@ meta = {"source": "local", "version": setup.source_version(),
         "cuda_dirs": [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()],
         "src": setup.source_hash(setup.ENGINE_SOURCES),
         "vision_src": setup.source_hash(setup.VISION_SOURCES) if vision != "none" else None}
+if target == "qwen4":
+    meta["geometry"] = "q4_lite"
 (eng / "BUILD.json").write_text(json.dumps(meta, indent=1))
 PYEOF
 

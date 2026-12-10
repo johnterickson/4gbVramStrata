@@ -199,6 +199,50 @@ and restarts the container unless it was explicitly stopped.
    This is not a Windows-versus-Linux performance comparison. Windows-mounted model files in Docker Desktop
    can have different I/O costs from files stored in the Linux filesystem.
 
+### Qwen4-35B-A3B on a 4 GB NVIDIA card
+
+Qwen4 needs the separate `q4_lite` shape, not the Inkling/Clover engine and not the default Qwen3.8 engine.
+[compose.qwen4.yaml](../compose.qwen4.yaml) builds that shape with `BUILD_ENGINE=qwen4`, without an image encoder,
+and uses a persistent Linux config at `/data/config/strata-qwen4-ud-q3_k_xl.json`. The 4 GB starting size is
+**UD-Q3_K_XL**, with 32K context, about a 31 GB download, and a 32 GiB Docker/WSL memory allocation.
+This is setup's supported starting point, not a speed or quality claim for another card.
+
+1. Create git-ignored `.env.qwen4` with the same `STRATA_DATA_DIR`, `STRATA_GPU_UUID`, `CUDA_ARCHITECTURES` and
+   optional `STRATA_PORT` as the Inkling example. Set `STRATA_GPU_INDEX` to the selected UUID's **container
+   nvidia-smi index**, as checked above (default 0; 1 for the GTX beside a Quadro on the tested WSL setup).
+
+2. Build and prepare without starting a second model:
+
+   ```text
+   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml build
+   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml run --rm --no-deps --entrypoint sh qwen4 -c '.venv/bin/python setup.py --setup --yes --family qwen4 --model UD-Q3_K_XL --context 32768 --gpu "$GPU" --data-dir /data --host 0.0.0.0 --port 8080 --no-browser --no-start && mkdir -p /data/config && cp strata-qwen4-ud-q3_k_xl.json /data/config/'
+   ```
+
+   Setup downloads and verifies the pinned GGUF shards, creates the 40-layer trunk view and native pack, and
+   installs the tokenizer and routing profile. Existing completed downloads are reused. Allow roughly 55 GB
+   of free space for the shards, trunk view and pack. In the saved config, set `log` to
+   `/data/strata-qwen4-ud-q3_k_xl.log` and add `"api_monitor": true` if request monitoring is wanted.
+   Keep setup's Qwen4 arguments and environment; Inkling's `--kv q8_0` is not a Qwen4 setting.
+   Image input is not wired up for Qwen4 in this fork.
+   Under WSL, keep `--kv-resident 4096` at 32K: Qwen4's host KV needs at most 640 MiB in fp16, below the
+   driver's roughly 1 GiB pin limit. Startup retains streaming only for Qwen4 contexts up to 32K;
+   larger contexts and other model geometries keep the existing WSL guard.
+   If a request fails with `no chunk of this request fits the slots that can be lent`, change the saved config's
+   `--prefill 512` to `--prefill 64` and restart Qwen4. This smaller prompt batch passed the 118-element
+   generation smoke test on the 4 GB GTX 1650 SUPER under WSL; it does not reduce the configured context.
+
+3. Stop the current model gracefully before using the same GPU and port, then start Qwen4:
+
+   ```text
+   docker compose --env-file .env.inkling -f compose.inkling.yaml stop
+   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml up -d
+   ```
+
+   Check `/health` and a real chat reply. The OpenAI-compatible URL is `http://127.0.0.1:8080/v1`;
+   the model ID is `qwen4-35b-a3b-ud-q3_k_xl`. To return to Inkling, stop Qwen4 with the same Compose command
+   and `stop`, then start Inkling with its original Compose file and `up -d`. Never run both models on the GTX
+   together. Both configurations and model assets stay on the host.
+
 ## Older CPUs (experimental)
 
 4gbVramStrata's ready-made engine needs AVX2 (Intel Haswell 2013, AMD Zen 2017 or newer). Since 0.1.39 an older CPU - AVX

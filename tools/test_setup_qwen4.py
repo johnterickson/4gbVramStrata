@@ -412,5 +412,29 @@ class SourceHash(unittest.TestCase):
                     self.assertNotEqual(setup.source_hash(("tools/vision",)), before)
 
 
+class WslKv(unittest.TestCase):
+    def upgrade(self, exe, context):
+        cfg = {"exe": exe, "args": ["--kv-resident", "4096"]}
+        if context is not None:
+            cfg["args"] += ["--max-context", str(context)]
+        with mock.patch.object(setup, "is_wsl", return_value=True), \
+                mock.patch.object(setup, "write_config"):
+            return setup.upgrade_config(Path("config.json"), cfg)
+
+    def test_qwen4_small_host_kv_survives_startup_on_wsl(self):
+        cfg = self.upgrade("/x/engine-qwen4/strata", 32768)
+        self.assertEqual(cfg["args"][cfg["args"].index("--kv-resident") + 1], "4096")
+
+    def test_qwen4_larger_or_unspecified_context_keeps_the_wsl_guard(self):
+        for context in (65536, None):
+            with self.subTest(context=context):
+                cfg = self.upgrade("/x/engine-qwen4/strata", context)
+                self.assertNotIn("--kv-resident", cfg["args"])
+
+    def test_other_qwen_geometry_keeps_the_wsl_guard(self):
+        cfg = self.upgrade("/x/engine/strata", 32768)
+        self.assertNotIn("--kv-resident", cfg["args"])
+
+
 if __name__ == "__main__":
     unittest.main()

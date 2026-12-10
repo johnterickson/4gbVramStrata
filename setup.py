@@ -6298,7 +6298,8 @@ def setup_calibration(cfg: dict, hip: bool) -> dict | None:
 def upgrade_config(cfg_path: Path, cfg: dict) -> dict:
     """Configs written before v0.1.13 read prompts in fixed 2048-token chunks; the engine now picks the chunk
     itself (`--prefill auto`: up to 8192, as the free VRAM allows - about 2x faster on long prompts).  Under WSL,
-    KV streaming is dropped: its RAM copy must be pinned, and the driver pins only about 1 GB there."""
+    KV streaming is dropped except for Qwen4 at up to 32K: its host copy is at most 640 MiB in fp16, below the
+    driver's roughly 1 GiB pin limit."""
     a = cfg.get("args", [])
     changed = False
     ver = engine_version(cfg["exe"]) if "--prefill" in a else (0, 0, 0)
@@ -6311,10 +6312,15 @@ def upgrade_config(cfg_path: Path, cfg: dict) -> dict:
         changed = True
         warn(f"the installed engine is {'.'.join(map(str, ver))}: prompts are read in 2048-token chunks until it is updated")
     if is_wsl() and "--kv-resident" in a:
-        i = a.index("--kv-resident")
-        del a[i:i + 2]
-        changed = True
-        ok("WSL: KV streaming off (the driver pins only about 1 GB of RAM); the KV cache stays in VRAM")
+        ctx = flag_value(a, "--max-context")
+        small_qwen4 = qwen4_config(cfg) and ctx is not None and ctx.isdigit() and 16 <= int(ctx) <= 32768
+        if small_qwen4:
+            ok("WSL: Qwen4 KV streaming kept (up to 32K needs at most 640 MiB of pinned RAM)")
+        else:
+            i = a.index("--kv-resident")
+            del a[i:i + 2]
+            changed = True
+            ok("WSL: KV streaming off (the driver pins only about 1 GB of RAM); the KV cache stays in VRAM")
     if changed:
         write_config(cfg_path, cfg)
     return cfg

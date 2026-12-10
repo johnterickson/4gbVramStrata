@@ -1,0 +1,41 @@
+name: strata-qwen4
+
+services:
+  qwen4:
+    image: strata-qwen4:local
+    build:
+      context: .
+      args:
+        BUILD_ENGINE: qwen4
+        CUDA_ARCHITECTURES: "${CUDA_ARCHITECTURES:-75}"
+        BUILD_VISION: "0"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:${STRATA_PORT:-8080}:8080"
+    environment:
+      FAMILY: qwen4
+      MODEL: UD-Q3_K_XL
+      CONFIG: /data/config/strata-qwen4-ud-q3_k_xl.json
+      CUDA_VISIBLE_DEVICES: "${STRATA_GPU_UUID:?Set STRATA_GPU_UUID to the inference GPU UUID}"
+      GPU: "${STRATA_GPU_INDEX:-0}"
+      PORT: "8080"
+    volumes:
+      - type: bind
+        source: "${STRATA_DATA_DIR:?Set STRATA_DATA_DIR to the model data directory}"
+        target: /data
+        bind:
+          create_host_path: false
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids:
+                - "${STRATA_GPU_UUID:?Set STRATA_GPU_UUID to the inference GPU UUID}"
+              capabilities: [gpu]

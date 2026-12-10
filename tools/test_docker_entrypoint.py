@@ -82,6 +82,25 @@ class DockerBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "BUILD_ENGINE"):
             self.run_build("unknown")
 
+    def test_qwen4_build_uses_its_own_geometry_and_engine_directory(self):
+        root, calls, _ = self.run_build("qwen4")
+        self.assertEqual([name for name, _ in calls], ["strata"])
+        self.assertIn("-DSTRATA_GEOMETRY=q4_lite", calls[0][1])
+        self.assertIn("-DSTRATA_NATIVE_EXPERTS=ON", calls[0][1])
+        self.assertIn("-DSTRATA_OWN_CPU_QUANT=ON", calls[0][1])
+        folder = root / "engine-qwen4"
+        self.assertEqual((folder / "strata").read_bytes(), b"compiled")
+        meta = json.loads((folder / "BUILD.json").read_text())
+        self.assertEqual(meta["geometry"], "q4_lite")
+        self.assertEqual(meta["src"], "engine-hash")
+        self.assertEqual(meta["archs"], [75, 86])
+        self.assertFalse((root / "engine").exists())
+        self.assertFalse((root / "engine-fourgbvram").exists())
+
+    def test_qwen4_image_encoder_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "BUILD_VISION=0"):
+            self.run_build("qwen4", vision="1")
+
 
 @unittest.skipIf(os.name == "nt" or SH is None, "needs POSIX sh and symlinks")
 class Entrypoint(unittest.TestCase):
