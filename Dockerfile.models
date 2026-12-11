@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# Build the two engine images first; this image reuses their compiled binaries.
+ARG INKLING_IMAGE=strata-inkling:local
+ARG QWEN4_IMAGE=strata-qwen4:local
+
+FROM ${INKLING_IMAGE} AS inkling-engine
+FROM ${QWEN4_IMAGE}
+
+COPY --from=inkling-engine /opt/strata/engine-fourgbvram /opt/strata/engine-fourgbvram
+COPY serve /opt/strata/serve
+COPY tools /opt/strata/tools
+COPY setup.py /opt/strata/setup.py
+
+ENTRYPOINT ["/opt/strata/.venv/bin/python", "/opt/strata/serve/server.py", "--engine", "strata"]
+CMD ["--config", "/data/config/strata-inkling-ud-q4_k_xl-docker.json", "--host", "0.0.0.0", "--port", "8080", "--switch-on-request", "--api-monitor"]

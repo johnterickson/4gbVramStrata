@@ -1,5 +1,5 @@
 name: strata-inkling
 
 include:
-  - path: compose.inkling.yaml
+  - path: compose.models.yaml
     env_file: .env.inkling

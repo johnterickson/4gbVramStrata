@@ -1,0 +1,14 @@
+name: strata-inkling
+
+services:
+  inkling:
+    extends:
+      file: compose.inkling.yaml
+      service: inkling
+    image: strata-models:local
+    build:
+      context: .
+      dockerfile: Dockerfile.models
+      args:
+        INKLING_IMAGE: strata-inkling:local
+        QWEN4_IMAGE: strata-qwen4:local

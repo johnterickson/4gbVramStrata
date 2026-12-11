@@ -147,11 +147,12 @@ The same idea, in a container (NVIDIA cards).
 ### Inkling 2 Mini with existing model files
 
 [compose.inkling.yaml](../compose.inkling.yaml) builds `strata-fourgbvram` for Turing (`sm_75`), without the image
-encoder, and exposes the API only on `127.0.0.1:8080`. It selects one GPU by UUID, keeps the data on the host,
+encoder, and exposes the API on `127.0.0.1:8080` by default. It selects one GPU by UUID, keeps the data on the host,
 and restarts the container unless it was explicitly stopped.
-[compose.yaml](../compose.yaml) makes this the default Docker Compose deployment, reusing the same project and
-container and loading the local `.env.inkling`. It requires Docker Compose 2.20 or newer for `include`; the
-explicit `--env-file .env.inkling -f compose.inkling.yaml` commands below also work without `include`.
+The explicit commands below run Inkling only. The default [compose.yaml](../compose.yaml) uses the combined
+Inkling/Qwen4 image described below, reusing the same project and container and loading the local `.env.inkling`.
+It requires Docker Compose 2.20 or newer for `include`; the explicit
+`--env-file .env.inkling -f compose.inkling.yaml` commands also work without `include`.
 
 1. Create a local `.env.inkling` next to the Compose file (git-ignored):
 
@@ -196,22 +197,89 @@ explicit `--env-file .env.inkling -f compose.inkling.yaml` commands below also w
    docker compose --env-file .env.inkling -f compose.inkling.yaml logs -f
    ```
 
-   After setup, the default commands from the repository root are:
-
-   ```text
-   docker compose up -d
-   docker compose logs -f
-   docker compose stop
-   ```
-
-   Inkling's `unless-stopped` policy restarts it with Docker unless it was explicitly stopped. Qwen4 is
-   manual-start only and is not included in the default deployment. Do not start either while the other is running.
+   Inkling's `unless-stopped` policy restarts it with Docker unless it was explicitly stopped. The standalone
+   Qwen4 deployment is manual-start only. Do not start either standalone deployment alongside the combined server.
 
    The OpenAI-compatible URL stays `http://127.0.0.1:8080/v1`, with model
    `inkling-2-mini-ud-q4_k_xl`. Check `/health` and a real chat request before considering the migration complete.
    The Linux config and logs persist in the data directory; settings saved by the API survive container recreation.
    This is not a Windows-versus-Linux performance comparison. Windows-mounted model files in Docker Desktop
    can have different I/O costs from files stored in the Linux filesystem.
+
+#### Access Inkling from a trusted local network
+
+Add `STRATA_BIND_HOST=0.0.0.0` to the local `.env.inkling`, then recreate the selected deployment when the model is
+idle: `docker compose up -d --no-build` for the combined server, or
+`docker compose --env-file .env.inkling -f compose.inkling.yaml up -d --no-build` for Inkling only.
+This recreates the container with a LAN-accessible port; model files, configuration and logs remain
+on the host. Localhost access continues to work. Other machines use `http://<host-LAN-IP>:8080/v1`, with model
+`inkling-2-mini-ud-q4_k_xl`. No API key is required unless one was configured separately.
+
+On Windows, if the firewall blocks access, run the following in an administrator PowerShell. Replace the interface
+and address with the active LAN interface shown by `Get-NetIPConfiguration`, and set `-Profile` to its current
+category from `Get-NetConnectionProfile` (for example, `Public` or `Private`):
+
+```powershell
+New-NetFirewallRule -Name "4gbVramStrata-Inkling-LAN" -DisplayName "4gbVramStrata Inkling LAN API" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8080 -RemoteAddress LocalSubnet -LocalAddress "<host-LAN-IP>" -InterfaceAlias "<LAN-interface>" -Profile Private
+```
+
+Keep the exception scoped to the local subnet, do not forward this port on the router, and use this unauthenticated
+configuration only on a trusted LAN. Other LAN users can make requests and view the enabled API monitor.
+Remove `STRATA_BIND_HOST` and recreate the container to return to localhost-only access.
+
+### One container for Inkling and Qwen4
+
+[compose.models.yaml](../compose.models.yaml) extends the Inkling service's GPU, host data mount, port binding,
+restart policy and graceful shutdown settings. [Dockerfile.models](../Dockerfile.models) combines the compiled
+binaries from the two engine images; it does not download models or compile kernels at startup. The default
+[compose.yaml](../compose.yaml) selects this deployment. There is one server and at most one model engine in memory.
+
+1. Prepare both engine images and Linux model configs using the Inkling and Qwen4 instructions. Both configs must
+   be under the same host data directory's `config` folder, and all model assets must exist there:
+   `strata-inkling-ud-q4_k_xl-docker.json` and `strata-qwen4-ud-q3_k_xl.json`. Each keeps its own executable,
+   tokenizer, arguments and append-only log. The combined server uses these configs directly, without setup's
+   upgrade/build pass. Keep the Qwen4 `--kv-resident 4096` and, on the tested GTX/WSL setup, `--prefill 64`.
+
+   For a fresh build, first create the inputs (no models are started by `build`):
+
+   ```text
+   docker compose --env-file .env.inkling -f compose.inkling.yaml build
+   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml build
+   ```
+
+   Existing working `strata-inkling:local` and `strata-qwen4:local` images can be reused.
+
+2. Build the combined image before stopping a working model:
+
+   ```text
+   docker compose build
+   ```
+
+   Stop any separate Qwen4 container, then apply the default deployment while Inkling is idle:
+
+   ```text
+   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml stop
+   docker compose up -d --no-build
+   docker compose logs -f
+   ```
+
+   This replaces the existing Inkling container's image without moving its persistent data. Every container start
+   defaults to Inkling. `docker compose stop` stops the server and whichever engine is loaded.
+
+3. Use the same OpenAI-compatible URL (`http://127.0.0.1:8080/v1`, or the host's LAN address). `/v1/models`
+   lists both model IDs:
+
+   - `inkling-2-mini-ud-q4_k_xl`
+   - `qwen4-35b-a3b-ud-q3_k_xl`
+
+   The server starts with `--switch-on-request`: a chat request's `model` selects the model. Requests already
+   running finish before a switch; the old engine exits and releases its GPU/RAM before the new engine loads.
+   Each model runs with its own config. Switching is a cold load and can take several minutes, so use an appropriate
+   client timeout. No API key is added by this deployment; keep LAN access limited to trusted devices.
+
+To return to Inkling only, run
+`docker compose --env-file .env.inkling -f compose.inkling.yaml up -d --no-build` while the combined server is idle.
+The two original images and all assets remain available for rollback.
 
 ### Qwen4-35B-A3B on a 4 GB NVIDIA card
 
@@ -254,11 +322,11 @@ It is opt-in: the container's restart policy is `no`, so it does not automatical
    ```
 
    Check `/health` and a real chat reply. The OpenAI-compatible URL is `http://127.0.0.1:8080/v1`;
-   the model ID is `qwen4-35b-a3b-ud-q3_k_xl`. To return to the default Inkling deployment:
+   the model ID is `qwen4-35b-a3b-ud-q3_k_xl`. To return to Inkling only:
 
    ```text
    docker compose --env-file .env.qwen4 -f compose.qwen4.yaml stop
-   docker compose up -d
+   docker compose --env-file .env.inkling -f compose.inkling.yaml up -d --no-build
    ```
 
    Never run both models on the GTX together. Both configurations and model assets stay on the host.
