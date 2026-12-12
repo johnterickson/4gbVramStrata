@@ -33,7 +33,7 @@ class DockerBuild(unittest.TestCase):
         calls = []
 
         def cmake_build(src, bdir, name, defs, vcvars, bat):
-            calls.append((name, defs))
+            calls.append((name, defs, bdir))
             folder = bdir / "bin" if name == "strata-vision" else bdir
             folder.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(b"compiled")
@@ -42,7 +42,7 @@ class DockerBuild(unittest.TestCase):
             ROOT=root, EXE="strata", FOURGBVRAM_EXE="strata-fourgbvram",
             ENGINE_FOURGBVRAM_DIR="engine-fourgbvram", KQ_LIB="kq.so", VEXE="strata-vision",
             ENGINE_SOURCES=("src",), VISION_SOURCES=("tools/vision",),
-            get_llama_cpp=mock.Mock(return_value=root / "llama.cpp"),
+            get_llama_cpp=mock.Mock(side_effect=lambda vision=False: root / ("llama-vision" if vision else "llama.cpp")),
             find_nvcc=lambda: (str(root / "cuda" / "bin" / "nvcc"), None),
             cmake_build=cmake_build, source_version=lambda: "test",
             source_hash=lambda parts: "engine-hash" if parts == ("src",) else "vision-hash",
@@ -72,7 +72,7 @@ class DockerBuild(unittest.TestCase):
 
     def test_default_build_preserves_strata_and_the_image_encoder(self):
         root, calls, _ = self.run_build(None, vision="1")
-        self.assertEqual([name for name, _ in calls], ["strata", "strata-vision"])
+        self.assertEqual([name for name, _, _ in calls], ["strata", "strata-vision"])
         self.assertTrue((root / "engine" / "strata").is_file())
         self.assertTrue((root / "engine" / "strata-vision").is_file())
         meta = json.loads((root / "engine" / "BUILD.json").read_text())
@@ -84,7 +84,7 @@ class DockerBuild(unittest.TestCase):
 
     def test_qwen4_build_uses_its_own_geometry_and_engine_directory(self):
         root, calls, _ = self.run_build("qwen4")
-        self.assertEqual([name for name, _ in calls], ["strata"])
+        self.assertEqual([name for name, _, _ in calls], ["strata"])
         self.assertIn("-DSTRATA_GEOMETRY=q4_lite", calls[0][1])
         self.assertIn("-DSTRATA_NATIVE_EXPERTS=ON", calls[0][1])
         self.assertIn("-DSTRATA_OWN_CPU_QUANT=ON", calls[0][1])
@@ -97,9 +97,34 @@ class DockerBuild(unittest.TestCase):
         self.assertFalse((root / "engine").exists())
         self.assertFalse((root / "engine-fourgbvram").exists())
 
-    def test_qwen4_image_encoder_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "BUILD_VISION=0"):
-            self.run_build("qwen4", vision="1")
+    def test_models_build_compiles_both_engines_from_source_in_separate_trees(self):
+        root, calls, _ = self.run_build("models")
+        self.assertEqual([name for name, _, _ in calls], ["strata-fourgbvram", "strata"])
+        self.assertNotEqual(calls[0][2], calls[1][2])
+        self.assertNotIn("-DSTRATA_GEOMETRY=q4_lite", calls[0][1])
+        self.assertIn("-DSTRATA_GEOMETRY=q4_lite", calls[1][1])
+        for folder, exe in (("engine-fourgbvram", "strata-fourgbvram"), ("engine-qwen4", "strata")):
+            with self.subTest(engine=folder):
+                eng = root / folder
+                self.assertEqual((eng / exe).read_bytes(), b"compiled")
+                meta = json.loads((eng / "BUILD.json").read_text())
+                self.assertEqual(meta["src"], "engine-hash")
+                self.assertEqual(meta.get("geometry"), "q4_lite" if folder == "engine-qwen4" else None)
+        self.assertFalse((root / "engine").exists())
+
+    def test_qwen4_encoder_uses_the_upstream_vision_pin_and_requested_device(self):
+        for vision, expected in (("cpu", "OFF"), ("1", "ON")):
+            with self.subTest(vision=vision):
+                root, calls, setup = self.run_build("qwen4", vision=vision)
+                self.assertEqual([name for name, _, _ in calls], ["strata", "strata-vision"])
+                self.assertIn(f"-DSTRATA_VISION_CUDA={expected}", calls[1][1])
+                self.assertIn(f"-DLLAMA_DIR={root / 'llama-vision'}", calls[1][1])
+                setup.get_llama_cpp.assert_has_calls([mock.call(), mock.call(vision=True)])
+                eng = root / "engine-qwen4"
+                self.assertTrue((eng / "strata-vision").is_file())
+                meta = json.loads((eng / "BUILD.json").read_text())
+                self.assertEqual(meta["vision"], "cpu" if vision == "cpu" else "gpu")
+                self.assertEqual(meta["vision_src"], "vision-hash")
 
 
 @unittest.skipIf(os.name == "nt" or SH is None, "needs POSIX sh and symlinks")

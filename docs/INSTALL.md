@@ -230,30 +230,28 @@ Remove `STRATA_BIND_HOST` and recreate the container to return to localhost-only
 ### One container for Inkling and Qwen4
 
 [compose.models.yaml](../compose.models.yaml) extends the Inkling service's GPU, host data mount, port binding,
-restart policy and graceful shutdown settings. [Dockerfile.models](../Dockerfile.models) combines the compiled
-binaries from the two engine images; it does not download models or compile kernels at startup. The default
+restart policy and graceful shutdown settings. [Dockerfile](../Dockerfile) builds both engines from the current
+checkout with `BUILD_ENGINE=models`, in separate build trees for their different geometries. It does not reuse
+old engine images, download models or compile kernels at startup. The default
 [compose.yaml](../compose.yaml) selects this deployment. There is one server and at most one model engine in memory.
 
-1. Prepare both engine images and Linux model configs using the Inkling and Qwen4 instructions. Both configs must
+1. Prepare both Linux model configs using the Inkling and Qwen4 instructions. Both configs must
    be under the same host data directory's `config` folder, and all model assets must exist there:
    `strata-inkling-ud-q4_k_xl-docker.json` and `strata-qwen4-ud-q3_k_xl.json`. Each keeps its own executable,
    tokenizer, arguments and append-only log. The combined server uses these configs directly, without setup's
-   upgrade/build pass. Keep the Qwen4 `--kv-resident 4096` and, on the tested GTX/WSL setup, `--prefill 64`.
-
-   For a fresh build, first create the inputs (no models are started by `build`):
-
-   ```text
-   docker compose --env-file .env.inkling -f compose.inkling.yaml build
-   docker compose --env-file .env.qwen4 -f compose.qwen4.yaml build
-   ```
-
-   Existing working `strata-inkling:local` and `strata-qwen4:local` images can be reused.
+   upgrade/build pass. Keep the Qwen4 `--kv-resident 4096` at 32K on WSL. Current source includes the explicit-prefill
+   lending fix, so new configs can use setup's `--prefill 512` instead of the old `64` workaround.
+   Keep an existing config unchanged until its replacement engine is built and validated.
 
 2. Build the combined image before stopping a working model:
 
    ```text
    docker compose build
    ```
+
+   No prerequisite engine images are needed. Both binaries and their build metadata come from this checkout.
+   Building does not start a model or replace the running container. Preserve known-good images for rollback
+   before rebuilding their tags.
 
    Stop any separate Qwen4 container, then apply the default deployment while Inkling is idle:
 
@@ -279,7 +277,8 @@ binaries from the two engine images; it does not download models or compile kern
 
 To return to Inkling only, run
 `docker compose --env-file .env.inkling -f compose.inkling.yaml up -d --no-build` while the combined server is idle.
-The two original images and all assets remain available for rollback.
+The standalone image must already exist (build it with the explicit Inkling command above if needed).
+All model assets stay on the host.
 
 ### Qwen4-35B-A3B on a 4 GB NVIDIA card
 
@@ -306,13 +305,14 @@ It is opt-in: the container's restart policy is `no`, so it does not automatical
    of free space for the shards, trunk view and pack. In the saved config, set `log` to
    `/data/strata-qwen4-ud-q3_k_xl.log` and add `"api_monitor": true` if request monitoring is wanted.
    Keep setup's Qwen4 arguments and environment; Inkling's `--kv q8_0` is not a Qwen4 setting.
-   Image input is not wired up for Qwen4 in this fork.
+   Image input is disabled in this deployment. To enable it, build the image with `BUILD_VISION=cpu` and prepare
+   the config with `--vision cpu`; setup downloads the projector and uses the separately pinned vision sources.
    Under WSL, keep `--kv-resident 4096` at 32K: Qwen4's host KV needs at most 640 MiB in fp16, below the
    driver's roughly 1 GiB pin limit. Startup retains streaming only for Qwen4 contexts up to 32K;
    larger contexts and other model geometries keep the existing WSL guard.
-   If a request fails with `no chunk of this request fits the slots that can be lent`, change the saved config's
-   `--prefill 512` to `--prefill 64` and restart Qwen4. This smaller prompt batch passed the 118-element
-   generation smoke test on the 4 GB GTX 1650 SUPER under WSL; it does not reduce the configured context.
+   Current source aligns startup and request-time prefill lending limits. The earlier `--prefill 64` workaround
+   for `no chunk of this request fits the slots that can be lent` is no longer the recommended setting.
+   Validate real inference with the replacement engine before changing an older working config.
 
 3. Stop the current model gracefully before using the same GPU and port, then start Qwen4:
 

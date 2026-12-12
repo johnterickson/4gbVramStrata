@@ -17,6 +17,8 @@
 #     --build-arg CUDA_ARCHITECTURES=75 --build-arg BUILD_VISION=0 .  # Inkling on Turing
 #   docker build -t strata-qwen4 --build-arg BUILD_ENGINE=qwen4 \
 #     --build-arg CUDA_ARCHITECTURES=75 --build-arg BUILD_VISION=0 .  # Qwen4 q4_lite on Turing
+#   docker build -t strata-models --build-arg BUILD_ENGINE=models \
+#     --build-arg CUDA_ARCHITECTURES=75 --build-arg BUILD_VISION=0 .  # Both engines, same source
 #
 # Run (host needs an NVIDIA driver >= 580 and nvidia-container-toolkit):
 #   docker run --rm --gpus all \
@@ -59,7 +61,7 @@ WORKDIR /opt/strata
 COPY . .
 
 # RTX 20 (75), RTX 30 (86), RTX 40 (89), RTX 50 (120), plus 80 for A-series. CMakeLists
-# refuses anything below 75. BUILD_VISION=0 skips the image encoder build.
+# refuses anything below 75. BUILD_VISION=0 skips the image encoder; cpu builds it without CUDA.
 ARG CUDA_ARCHITECTURES=75;80;86;89;120
 ARG BUILD_VISION=1
 ARG BUILD_ENGINE=strata
@@ -79,50 +81,56 @@ import json, os, pathlib, shutil
 import setup
 
 target = os.environ.get("BUILD_ENGINE", "strata")
-if target not in ("strata", "strata-fourgbvram", "qwen4"):
-    raise ValueError("BUILD_ENGINE must be strata, strata-fourgbvram or qwen4")
-vision = "gpu" if os.environ.get("BUILD_VISION", "1") == "1" else "none"
-if target == "qwen4" and vision != "none":
-    raise ValueError("Qwen4 image input is not supported; set BUILD_VISION=0")
+if target not in ("strata", "strata-fourgbvram", "qwen4", "models"):
+    raise ValueError("BUILD_ENGINE must be strata, strata-fourgbvram, qwen4 or models")
+vision = {"0": "none", "1": "gpu", "cpu": "cpu"}[os.environ.get("BUILD_VISION", "1")]
 llama = setup.get_llama_cpp()
 nvcc, _ = setup.find_nvcc()
 arch = os.environ.get("CUDA_ARCHITECTURES", "75;80;86;89;120").strip().strip('"').replace(",", ";")
 
-defs = ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_Q6K_EXPERTS=ON", "-DSTRATA_MMQ_KQUANTS=ON", "-DSTRATA_BUILD_TESTS=OFF",
-        f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}", f"-DSTRATA_GGML_DIR={llama}"]
-if target == "qwen4":
-    defs += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_POLY=OFF", "-DSTRATA_NATIVE_EXPERTS=ON",
-             "-DSTRATA_OWN_CPU_QUANT=ON", "-DSTRATA_PORTABLE=OFF"]
-setup.cmake_build(setup.ROOT, setup.ROOT / "build", "strata" if target == "qwen4" else target,
-                  defs, None, "build-strata.bat")
-if vision != "none":
-    setup.cmake_build(setup.ROOT / "tools" / "vision", setup.ROOT / "build-vision", "strata-vision",
-        [f"-DLLAMA_DIR={llama}", "-DSTRATA_VISION_CUDA=ON", "-DSTRATA_PORTABLE=OFF",
-         f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}"], None, "build-vision.bat")
-
-exe = setup.FOURGBVRAM_EXE if target == "strata-fourgbvram" else setup.EXE
-eng = setup.ROOT / (setup.ENGINE_FOURGBVRAM_DIR if target == "strata-fourgbvram" else
-                   "engine-qwen4" if target == "qwen4" else "engine")
-eng.mkdir(exist_ok=True)
-shutil.copy2(setup.ROOT / "build" / exe, eng / exe)
-if target == "strata" and (setup.ROOT / "build" / setup.KQ_LIB).exists():
-    shutil.copy2(setup.ROOT / "build" / setup.KQ_LIB, eng / setup.KQ_LIB)
-if vision != "none":
-    shutil.copy2(setup.ROOT / "build-vision" / "bin" / setup.VEXE, eng / setup.VEXE)
 bindir = pathlib.Path(nvcc).parent
-meta = {"source": "local", "version": setup.source_version(),
-        "archs": [int(a.split("-")[0]) for a in arch.split(";") if a.split("-")[0].isdigit()], "vision": vision,
-        "toolkit": 13,
-        "cuda_dirs": [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()],
-        "src": setup.source_hash(setup.ENGINE_SOURCES),
-        "vision_src": setup.source_hash(setup.VISION_SOURCES) if vision != "none" else None}
-if target == "qwen4":
-    meta["geometry"] = "q4_lite"
-(eng / "BUILD.json").write_text(json.dumps(meta, indent=1))
+vision_exe = None
+targets = ("strata-fourgbvram", "qwen4") if target == "models" else (target,)
+for target in targets:
+    bdir = setup.ROOT / ("build-qwen4" if target == "qwen4" else "build")
+    defs = ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_Q6K_EXPERTS=ON", "-DSTRATA_MMQ_KQUANTS=ON",
+            "-DSTRATA_BUILD_TESTS=OFF", f"-DCMAKE_CUDA_ARCHITECTURES={arch}",
+            f"-DCMAKE_CUDA_COMPILER={nvcc}", f"-DSTRATA_GGML_DIR={llama}"]
+    if target == "qwen4":
+        defs += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_POLY=OFF", "-DSTRATA_NATIVE_EXPERTS=ON",
+                 "-DSTRATA_OWN_CPU_QUANT=ON", "-DSTRATA_PORTABLE=OFF"]
+    setup.cmake_build(setup.ROOT, bdir, "strata" if target == "qwen4" else target,
+                      defs, None, "build-strata.bat")
+    exe = setup.FOURGBVRAM_EXE if target == "strata-fourgbvram" else setup.EXE
+    eng = setup.ROOT / (setup.ENGINE_FOURGBVRAM_DIR if target == "strata-fourgbvram" else
+                       "engine-qwen4" if target == "qwen4" else "engine")
+    eng.mkdir(exist_ok=True)
+    shutil.copy2(bdir / exe, eng / exe)
+    if target == "strata" and (bdir / setup.KQ_LIB).exists():
+        shutil.copy2(bdir / setup.KQ_LIB, eng / setup.KQ_LIB)
+    if vision != "none":
+        if vision_exe is None:
+            vdefs = [f"-DLLAMA_DIR={setup.get_llama_cpp(vision=True)}",
+                     f"-DSTRATA_VISION_CUDA={'ON' if vision == 'gpu' else 'OFF'}", "-DSTRATA_PORTABLE=OFF"]
+            if vision == "gpu":
+                vdefs += [f"-DCMAKE_CUDA_ARCHITECTURES={arch}", f"-DCMAKE_CUDA_COMPILER={nvcc}"]
+            setup.cmake_build(setup.ROOT / "tools" / "vision", setup.ROOT / "build-vision", "strata-vision",
+                              vdefs, None, "build-vision.bat")
+            vision_exe = setup.ROOT / "build-vision" / "bin" / setup.VEXE
+        shutil.copy2(vision_exe, eng / setup.VEXE)
+    meta = {"source": "local", "version": setup.source_version(),
+            "archs": [int(a.split("-")[0]) for a in arch.split(";") if a.split("-")[0].isdigit()], "vision": vision,
+            "toolkit": 13,
+            "cuda_dirs": [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()],
+            "src": setup.source_hash(setup.ENGINE_SOURCES),
+            "vision_src": setup.source_hash(setup.VISION_SOURCES) if vision != "none" else None}
+    if target == "qwen4":
+        meta["geometry"] = "q4_lite"
+    (eng / "BUILD.json").write_text(json.dumps(meta, indent=1))
 PYEOF
 
 # the cmake trees are build-time only; the engine itself is what the container needs
-RUN rm -rf build build-vision
+RUN rm -rf build build-qwen4 build-vision
 
 VOLUME ["/data"]
 EXPOSE 8080
