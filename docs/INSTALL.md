@@ -275,6 +275,9 @@ old engine images, download models or compile kernels at startup. The default
    Each model runs with its own config. Switching is a cold load and can take several minutes, so use an appropriate
    client timeout. No API key is added by this deployment; keep LAN access limited to trusted devices.
 
+   After rebuilding, check real completions from both models and switch back to Inkling. A healthy container and
+   an entry in `/v1/models` confirm startup and discovery, not correct inference.
+
 To return to Inkling only, run
 `docker compose --env-file .env.inkling -f compose.inkling.yaml up -d --no-build` while the combined server is idle.
 The standalone image must already exist (build it with the explicit Inkling command above if needed).

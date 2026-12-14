@@ -1944,6 +1944,13 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         ink_attend(a, st_);
     }
     lin(B.wo, att_, aoraw_, n, att_q8 ? xqo_ : nullptr);
+    // The FFN fast paths must publish their input before routing can hand its experts to the CPU.
+    const auto route_experts = [&] {
+        if (!batched(L, n)) {
+            if (bell_) bell_publish(il, n);
+            moe_router(L, n);
+        }
+    };
     // the first layer of a block starts a new stream from the attention's output; the one it had joins the mixes
 #if defined(STRATA_GPU_METAL)
     if (n == 1 && !per_row && n_embd_ <= 4096) {
@@ -1965,7 +1972,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             }
         }
         dbg("ffn_in", il, xn_, n_embd_);
-        if (!batched(L, n)) moe_router(L, n);
+        route_experts();
         return;
     }
     if (n > 1 && n <= kConvFew && !per_row && n_embd_ <= 4096) {
@@ -1993,7 +2000,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             ink_conv_state_update(aoraw_, past_a(S), n_embd_, taps_, n, snap_bits_ ? snap_of(past_a(S)) : nullptr,
                                   rec_n_, snap_bits_, st_);
         }
-        if (!batched(L, n)) moe_router(L, n);
+        route_experts();
         return;
     }
 #else
@@ -2016,7 +2023,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             }
         }
         dbg("ffn_in", il, xn_, n_embd_);
-        if (!batched(L, n)) moe_router(L, n);
+        route_experts();
         return;
     }
     if (n > 1 && n <= kConvFew && !per_row && n_embd_ <= 3072 && sum_threads(n_embd_) == 1024) {
@@ -2044,7 +2051,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
             ink_conv_state_update(aoraw_, past_a(S), n_embd_, taps_, n, snap_bits_ ? snap_of(past_a(S)) : nullptr,
                                   rec_n_, snap_bits_, st_);
         }
-        if (!batched(L, n)) moe_router(L, n);
+        route_experts();
         return;
     }
 #endif
@@ -2104,8 +2111,7 @@ void Inkling2::layer_head(Layer& L, int il, int n) {
         }
     }
     dbg("ffn_in", il, xn_, n_embd_);
-    if (bell_ && !batched(L, n)) bell_publish(il, n);
-    if (!batched(L, n)) moe_router(L, n);
+    route_experts();
 }
 
 // The experts' sum through its convolution, onto the stream; after the last layer, the drafter's features.
